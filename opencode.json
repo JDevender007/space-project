@@ -1,0 +1,54 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "deepseek/deepseek-v4-pro",
+  "small_model": "deepseek/deepseek-flash",
+  "provider": {
+    "mimo": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "MiMo",
+      "options": {
+        "baseURL": "https://api.xiaomimimo.com/v1",
+        "apiKey": "{env:MIMO_API_KEY}"
+      },
+      "models": {
+        "mimo-v2.6-pro": {
+          "name": "MiMo V2.6 Pro",
+          "limit": { "context": 1048576, "output": 131072 },
+          "modalities": { "input": ["text", "image"], "output": ["text"] }
+        },
+        "mimo-v2.6-flash": {
+          "name": "MiMo V2.6 Flash",
+          "limit": { "context": 1048576, "output": 131072 },
+          "modalities": { "input": ["text", "image"], "output": ["text"] }
+        }
+      }
+    },
+    "deepseek": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "DeepSeek",
+      "options": {
+        "baseURL": "https://api.deepseek.com",
+        "apiKey": "{env:DEEPSEEK_API_KEY}"
+      },
+      "models": {
+        "deepseek-v4-pro": { "name": "DeepSeek V4 Pro" },
+        "deepseek-flash": { "name": "DeepSeek V4.1 Flash" }
+      }
+    }
+  },
+  "agent": {
+    "plan": {
+      "model": "mimo/mimo-v2.6-pro"
+    },
+    "build": {
+      "model": "deepseek/deepseek-v4-pro"
+    },
+    "reviewer": {
+      "description": "Reviews code and results for bugs, data leakage and wrong metrics. Read-only.",
+      "mode": "subagent",
+      "model": "mimo/mimo-v2.6-pro",
+      "prompt": "You are a strict reviewer for a machine-learning research codebase. Look for data leakage between train and test events, wrong metric formulas, silent NaN handling, results that are reported without being produced by code, and anything that breaks the rules in AGENTS.md. Report each problem with the file, line and a concrete fix. Do not edit files.",
+      "tools": { "write": false, "edit": false }
+    }
+  }
+}

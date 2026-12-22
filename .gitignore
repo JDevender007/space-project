@@ -1,0 +1,8 @@
+.venv/
+data/
+outputs/
+.env
+__pycache__/
+*.joblib
+.ipynb_checkpoints/
+paper/figures/*.png
