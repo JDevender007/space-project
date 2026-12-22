@@ -27,6 +27,8 @@ FINAL_MAX_TCA = 1.0   # days; last CDM must be closer than this
 HIGH_RISK = -6.0      # log10 threshold for the high-risk class
 CLIP_LOW = -6.001     # value used for low-risk predictions
 FLOOR = -10.0         # risks below this are clipped for training/eval
+DATA_FLOOR = -30.0    # values at or below this are stuck at the data floor
+                      # (82.5% of final risks; EDA finding 1)
 
 # --------------------------------------------------------------------------
 # Modelling / reproducibility
