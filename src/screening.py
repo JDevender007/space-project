@@ -54,8 +54,12 @@ def _parse_lines(lines: list[str]) -> list[tuple[str, str, str]]:
     """Parse raw text lines into (name, line1, line2) triples.
 
     Handles 2-line files (no name line) and 3-line files (a name line,
-    optionally prefixed with ``0 `` as in 3LE format).
+    optionally prefixed with ``0 `` as in 3LE format).  Blank lines are
+    dropped first: TLE names are never empty, so a blank line carries no
+    information, and cache files written on Windows with CRLF endings
+    used to read back with blank lines between every TLE line.
     """
+    lines = [ln for ln in (l.rstrip() for l in lines) if ln]
     out: list[tuple[str, str, str]] = []
     name: str | None = None
     i = 0
@@ -132,7 +136,10 @@ def fetch_celestrak(
     resp.raise_for_status()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H")
     out = cache_path / f"gp_{key}_{stamp}.tle"
-    out.write_text(resp.text, encoding="utf-8")
+    # newline="" keeps the response bytes as-is: the default text-mode
+    # translation would turn CelesTrak's CRLF into CRCRLF on Windows and
+    # the re-read file would parse as blank lines between every TLE line.
+    out.write_text(resp.text, encoding="utf-8", newline="")
     return resp.text
 
 
@@ -170,7 +177,7 @@ def fetch_spacetrack(
         resp.raise_for_status()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H")
     out = cache_path / f"{key}_{stamp}.tle"
-    out.write_text(resp.text, encoding="utf-8")
+    out.write_text(resp.text, encoding="utf-8", newline="")
     return resp.text
 
 
@@ -485,6 +492,24 @@ def screen(
     return results
 
 
+def load_catalog(
+    primary_norad: str, group: str = "active"
+) -> list[tuple[str, str, str]]:
+    """Download a CelesTrak group and make sure the primary is in it.
+
+    When the group does not contain the primary (retired objects, or
+    objects outside the group), the primary is fetched by catalog number
+    and appended.
+
+    Returns:
+        (name, line1, line2) triples; may be empty.
+    """
+    tles = parse_tle_text(fetch_celestrak({"GROUP": group}))
+    if not any(_norad(t[1]) == str(primary_norad).strip() for t in tles):
+        tles = tles + parse_tle_text(fetch_celestrak({"CATNR": primary_norad}))
+    return tles
+
+
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
@@ -525,12 +550,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = p.parse_args(argv)
 
-    text = fetch_celestrak({"GROUP": args.group})
-    tles = parse_tle_text(text)
-    if not any(_norad(t[1]) == args.norad for t in tles):
-        # primary not part of the group: fetch it directly by catalog number
-        extra = fetch_celestrak({"CATNR": args.norad})
-        tles = tles + parse_tle_text(extra)
+    tles = load_catalog(args.norad, args.group)
     if not any(_norad(t[1]) == args.norad for t in tles):
         print(f"error: NORAD {args.norad} not found (group={args.group})")
         return 1

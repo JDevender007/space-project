@@ -333,3 +333,27 @@ def test_fetch_celestrak_refetches_when_cache_expired(monkeypatch, tmp_path: Pat
     fetch_celestrak({"GROUP": "active"}, cache_dir=tmp_path, max_age_s=7200)
     fetch_celestrak({"GROUP": "active"}, cache_dir=tmp_path, max_age_s=0)
     assert len(calls) == 2
+
+
+def test_parse_tolerates_blank_lines_between_tle_lines():
+    # Regression: cache files written on Windows from a CRLF response used
+    # to read back with a blank line between every TLE line, and the parser
+    # then returned nothing (screen() reported "no conjunctions").
+    name, l1, l2 = make_tle(44804)
+    text = f"{name}\r\n\r\n{l1}\r\n\r\n{l2}\r\n\r\n"
+    assert parse_tle_text(text) == [(name, l1, l2)]
+
+
+def test_fetch_celestrak_crlf_roundtrip_parses(monkeypatch, tmp_path: Path):
+    # The cached file must parse to the same triples as the fresh response,
+    # even when the response uses CRLF endings (CelesTrak does).
+    name, l1, l2 = make_tle(44804)
+    crlf = f"{name}\r\n{l1}\r\n{l2}\r\n"
+    monkeypatch.setattr(
+        "src.screening.requests.get",
+        lambda *a, **k: _FakeResponse(crlf),
+    )
+    first = fetch_celestrak({"CATNR": 44804}, cache_dir=tmp_path, max_age_s=7200)
+    cached = fetch_celestrak({"CATNR": 44804}, cache_dir=tmp_path, max_age_s=7200)
+    assert parse_tle_text(first) == [(name, l1, l2)]
+    assert parse_tle_text(cached) == [(name, l1, l2)]
