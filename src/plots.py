@@ -332,3 +332,324 @@ def summary_table(cdms: pd.DataFrame, events: Sequence[dict]) -> pd.DataFrame:
             }
         ]
     )
+
+
+# ---------------------------------------------------------------------------
+# Step 9: paper figures (train.py)
+# ---------------------------------------------------------------------------
+
+
+def results_bar(results: pd.DataFrame, lrp_score: float) -> Path:
+    """Horizontal bar chart of the challenge score per model.
+
+    Rows with a non-finite score (e.g. the constant baseline, whose F2
+    is 0 and therefore score = inf) and rows labelled "published" (a
+    different test set) are dropped.
+
+    Args:
+        results: DataFrame with ``model`` and ``score`` columns.
+        lrp_score: our LRP score, drawn as a dashed reference line.
+
+    Returns:
+        Path of the saved PNG.
+    """
+    sub = results[
+        np.isfinite(results["score"]) & ~results["model"].str.contains("published")
+    ].copy()
+    if sub.empty:
+        raise ValueError("no finite, non-published scores to plot")
+    sub = sub.sort_values("score", ascending=False)  # worst at bottom, best on top
+
+    fig, ax = plt.subplots(figsize=(7.5, 0.65 * len(sub) + 2.6))
+    colors = ["0.3" if "LRP" in m else "0.65" for m in sub["model"]]
+    ax.barh(
+        sub["model"],
+        sub["score"],
+        color=colors,
+        edgecolor="black",
+        linewidth=0.5,
+    )
+    ax.axvline(
+        lrp_score,
+        color="black",
+        linestyle="--",
+        linewidth=1.2,
+        label=f"LRP baseline ({lrp_score:.3f})",
+    )
+    span = float(sub["score"].max())
+    for y, v in enumerate(sub["score"].to_numpy()):
+        ax.text(v + span * 0.012, y, f"{v:.3f}", va="center", fontsize=8)
+    ax.set_xlim(0.0, span * 1.18)
+    ax.set_xlabel("Challenge score on test set (lower is better)")
+    ax.set_title("Model comparison against the LRP baseline")
+    ax.legend(fontsize=8, loc="lower right")
+    return _save(fig, "fig_results_bar.png")
+
+
+def pred_vs_true(y_true, y_pred) -> Path:
+    """Scatter of predicted against true final risk, both clipped at -10.
+
+    The high-risk quadrant (both true and predicted >= -6) is shaded so
+    true threats the model also calls high-risk sit inside it.
+
+    Args:
+        y_true: true final risks.
+        y_pred: predicted final risks (same length).
+
+    Returns:
+        Path of the saved PNG.
+    """
+    t = np.maximum(np.asarray(y_true, dtype=float), FLOOR)
+    p = np.maximum(np.asarray(y_pred, dtype=float), FLOOR)
+    lo, hi = FLOOR - 0.5, 0.2
+
+    fig, ax = plt.subplots(figsize=(6.5, 6))
+    ax.add_patch(
+        plt.Rectangle(
+            (HIGH_RISK, HIGH_RISK),
+            hi - HIGH_RISK,
+            hi - HIGH_RISK,
+            facecolor="0.87",
+            edgecolor="0.5",
+            linewidth=0.5,
+            zorder=0,
+        )
+    )
+    ax.scatter(t, p, s=10, color="0.3", alpha=0.5, edgecolors="none", zorder=2)
+    ax.plot([lo, hi], [lo, hi], color="black", linestyle="--", linewidth=1.2,
+            label="y = x", zorder=3)
+    ax.axhline(HIGH_RISK, color="black", linestyle=":", linewidth=0.8, zorder=1)
+    ax.axvline(HIGH_RISK, color="black", linestyle=":", linewidth=0.8, zorder=1)
+    ax.text(
+        HIGH_RISK + 0.15,
+        hi - 0.35,
+        "high-risk quadrant",
+        fontsize=8,
+        ha="left",
+        va="top",
+    )
+    ax.set_xlim(lo, hi)
+    ax.set_ylim(lo, hi)
+    ax.set_xlabel("True final risk, log10(collision probability) (clipped at -10)")
+    ax.set_ylabel("Predicted final risk, log10(collision probability) (clipped at -10)")
+    ax.set_title("Predicted vs true final risk (test set)")
+    ax.legend(loc="upper left", fontsize=9)
+    return _save(fig, "fig_pred_vs_true.png")
+
+
+def interval_examples(cases: Sequence[dict]) -> Path:
+    """Small multiples: input risk path plus forecast and 90% band at TCA.
+
+    Args:
+        cases: up to 8 dicts with keys ``inputs`` (DataFrame with
+            ``time_to_tca`` and ``risk``), ``point``, ``lo``, ``hi``,
+            ``target`` (true final risk) and ``title``.
+
+    Returns:
+        Path of the saved PNG.
+    """
+    n = len(cases)
+    if n == 0:
+        raise ValueError("need at least one case")
+    n_cols = min(4, n)
+    n_rows = int(np.ceil(n / n_cols))
+    fig, axes = plt.subplots(
+        n_rows, n_cols, figsize=(3.6 * n_cols, 3.1 * n_rows), squeeze=False
+    )
+
+    for i, case in enumerate(cases):
+        ax = axes[i // n_cols][i % n_cols]
+        inputs = case["inputs"]
+        ax.plot(
+            inputs["time_to_tca"],
+            np.maximum(inputs["risk"], FLOOR),
+            marker="o",
+            markersize=3,
+            linewidth=1.0,
+            color="0.35",
+            label="input CDMs",
+        )
+        point, lo, hi = float(case["point"]), float(case["lo"]), float(case["hi"])
+        ax.errorbar(
+            0.0,
+            point,
+            yerr=[[max(point - lo, 0.0)], [max(hi - point, 0.0)]],
+            fmt="D",
+            markersize=5,
+            color="black",
+            elinewidth=1.5,
+            capsize=4,
+            label="forecast and 90% band",
+        )
+        target = case.get("target", np.nan)
+        if target is not None and not np.isnan(target):
+            ax.axhline(
+                max(float(target), FLOOR),
+                color="black",
+                linestyle="--",
+                linewidth=0.9,
+                label="true final risk",
+            )
+        ax.axhline(HIGH_RISK, color="black", linestyle=":", linewidth=0.8)
+        ax.axvline(0.0, color="black", linestyle=":", linewidth=0.8)
+        xmax = float(inputs["time_to_tca"].max())
+        ax.set_xlim(xmax + 0.15 * xmax, -0.6)  # TCA on the right
+        ax.set_title(str(case.get("title", "")), fontsize=9)
+        if i % n_cols == 0:
+            ax.set_ylabel("Risk, log10(collision probability)")
+        if i >= (n_rows - 1) * n_cols:
+            ax.set_xlabel("Time to closest approach (days, reversed)")
+        if i == 0:
+            ax.legend(fontsize=7, loc="best")
+
+    fig.suptitle(
+        "Input risk paths with the forecast and 90% band at TCA", fontsize=11
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    return _save(fig, "fig_interval_examples.png")
+
+
+def coverage_plot(targets: np.ndarray, achieved: dict[str, np.ndarray]) -> Path:
+    """Target coverage against achieved coverage, with the ideal y = x line.
+
+    Args:
+        targets: target coverages (e.g. 0.5 .. 0.95).
+        achieved: method name -> achieved coverage per target.
+
+    Returns:
+        Path of the saved PNG.
+    """
+    targets = np.asarray(targets, dtype=float)
+    styles = {"SplitConformal": ("o", "-", "0.25"),
+              "NormalizedConformal": ("s", "--", "0.6")}
+    fig, ax = plt.subplots(figsize=(6.2, 5.4))
+    for name, vals in achieved.items():
+        marker, ls, color = styles.get(name, ("^", "-.", "0.45"))
+        ax.plot(
+            targets,
+            np.asarray(vals, dtype=float),
+            marker=marker,
+            linestyle=ls,
+            color=color,
+            linewidth=1.4,
+            markersize=5,
+            label=name,
+        )
+    ax.plot([0.45, 1.0], [0.45, 1.0], color="black", linestyle=":", linewidth=1.2,
+            label="ideal (y = x)")
+    ax.set_xlim(0.45, 1.0)
+    ax.set_ylim(0.45, 1.0)
+    ax.set_xlabel("Target coverage (1 - alpha)")
+    ax.set_ylabel("Achieved coverage on test set")
+    ax.set_title("Conformal calibration: target vs achieved coverage")
+    ax.legend(fontsize=8, loc="upper left")
+    return _save(fig, "fig_coverage.png")
+
+
+def cost_curve_plot(curve: pd.DataFrame) -> Path:
+    """Missed high-risk events (y) against false alarms (x), labelled by threshold.
+
+    Args:
+        curve: output of ``src.decision.cost_curve`` (optionally with
+            ``total_cost`` from ``expected_cost``; the minimum-cost row
+            is circled).
+
+    Returns:
+        Path of the saved PNG.
+    """
+    x = curve["false_alarms"].to_numpy(dtype=float)
+    y = curve["missed_high_risk"].to_numpy(dtype=float)
+
+    fig, ax = plt.subplots(figsize=(7, 5))
+    ax.plot(x, y, color="0.65", linewidth=1.0, zorder=1)
+    ax.scatter(x, y, s=26, color="0.25", edgecolors="black", linewidths=0.4, zorder=2)
+
+    # several thresholds often give the exact same predictions, so group
+    # identical operating points and label the threshold range once
+    grouped = (
+        curve.groupby(["false_alarms", "missed_high_risk"], sort=False)[
+            "alert_threshold"
+        ]
+        .agg(["min", "max", "count"])
+        .reset_index()
+    )
+    offsets = [(8, 8), (8, -16), (32, 14), (32, -26), (56, 4), (56, -20)]
+    for k, row in grouped.iterrows():
+        t0, t1, c = float(row["min"]), float(row["max"]), int(row["count"])
+        label = f"{t0:g}" if c == 1 else f"{t0:g} \u2026 {t1:g}"
+        ax.annotate(
+            label,
+            (row["false_alarms"], row["missed_high_risk"]),
+            textcoords="offset points",
+            xytext=offsets[k % len(offsets)],
+            fontsize=7,
+            color="0.15",
+            arrowprops=dict(
+                arrowstyle="-",
+                color="0.6",
+                linewidth=0.5,
+                shrinkA=1,
+                shrinkB=3,
+            ),
+        )
+    if "total_cost" in curve.columns:
+        best = curve.loc[curve["total_cost"].idxmin()]
+        ax.scatter(
+            [best["false_alarms"]],
+            [best["missed_high_risk"]],
+            s=150,
+            facecolors="none",
+            edgecolors="black",
+            linewidths=1.6,
+            zorder=3,
+            label=f"lowest expected cost (threshold {best['alert_threshold']:g})",
+        )
+    ax.xaxis.set_major_locator(plt.MaxNLocator(integer=True))
+    ax.yaxis.set_major_locator(plt.MaxNLocator(integer=True))
+    ax.set_xlabel("False alarms (test set)")
+    ax.set_ylabel("Missed high-risk events (test set)")
+    ax.set_title("Cost curve: missed threats vs false alarms")
+    ax.legend(fontsize=8, loc="best")
+    return _save(fig, "fig_cost_curve.png")
+
+
+def feature_importance_plot(
+    names: Sequence[str],
+    importances: np.ndarray,
+    stds: np.ndarray | None = None,
+    top_n: int = 15,
+    scoring: str = "ROC-AUC",
+) -> Path:
+    """Top-``top_n`` permutation importances of the classifier, with error bars.
+
+    Args:
+        names: feature names (same order as ``importances``).
+        importances: mean importance per feature.
+        stds: standard deviation over repeats (optional).
+        top_n: how many features to show.
+        scoring: the scoring function used, for the axis label.
+
+    Returns:
+        Path of the saved PNG.
+    """
+    names = np.asarray(names, dtype=object)
+    imp = np.asarray(importances, dtype=float)
+    err = np.zeros_like(imp) if stds is None else np.asarray(stds, dtype=float)
+    if not (len(names) == imp.size == err.size):
+        raise ValueError("names, importances and stds must have equal length")
+    top = np.argsort(imp)[::-1][:top_n][::-1]  # ascending -> best on top
+
+    fig, ax = plt.subplots(figsize=(7.5, 6))
+    ax.barh(
+        names[top].astype(str),
+        imp[top],
+        xerr=err[top],
+        color="0.6",
+        edgecolor="black",
+        linewidth=0.5,
+        error_kw={"linewidth": 0.8, "capsize": 2},
+    )
+    ax.axvline(0.0, color="black", linewidth=0.8)
+    ax.set_xlabel(f"Permutation importance (mean decrease in test {scoring} when shuffled)")
+    ax.set_title(f"Feature importance of the high-risk classifier (top {top_n})")
+    return _save(fig, "fig_feature_importance.png")
