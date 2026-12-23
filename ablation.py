@@ -7,8 +7,12 @@ Part A -- ablation: seven variants, each fitted with ``HybridRiskModel``
 (forced variants use small subclasses) and scored with
 ``challenge_score`` on the test split, repeated over seeds 0-4; the
 split mechanics are train.py's (``event_split``, TEST_SIZE, stratified
-by event_id -- no leakage). Writes ``outputs/ablation.csv`` (mean, std
-and per-seed scores) and ``outputs/figures/fig_ablation.png``.
+by event_id -- no leakage). The feature ablations force w=1: with the
+tuned w the model can pick w=0 (== LRP), and then dropping features
+cannot change anything. The table records each variant's w, mode and
+threshold so the reader can see what was actually fitted. Writes
+``outputs/ablation.csv`` (mean, std, per-seed scores and settings) and
+``outputs/figures/fig_ablation.png``.
 
 Part B -- error analysis on train.py's split (seed RANDOM_STATE = 42)
 with the full model:
@@ -67,7 +71,13 @@ SPACE_WEATHER = {"last_F10", "last_F3M", "last_SSN", "last_AP"}
 
 
 class RawTargetModel(HybridRiskModel):
-    """Ablation 5: w forced to 1.0 -- predict the clipped target directly."""
+    """w forced to 1.0 -- the delta correction is always applied.
+
+    Used for the feature ablations: with the tuned w the model may pick
+    w=0 (== LRP), in which case dropping features cannot change anything
+    and the ablation measures nothing.  Forcing w=1 keeps the correction
+    in the loop so each feature group's contribution is visible.
+    """
 
     w_grid: tuple[float, ...] = (1.0,)
 
@@ -93,12 +103,12 @@ def _drop_space_weather(col: str) -> bool:
 #: (name, column-drop predicate, model class; None model = LRP baseline)
 VARIANTS: list[tuple[str, "((str) -> bool) | None", "type | None"]] = [
     ("full", None, HybridRiskModel),
-    ("no_history", _drop_history, HybridRiskModel),
-    ("no_covariance", _drop_covariance, HybridRiskModel),
-    ("no_space_weather", _drop_space_weather, HybridRiskModel),
     ("raw_target_w1", None, RawTargetModel),
+    ("no_history_w1", _drop_history, RawTargetModel),
+    ("no_covariance_w1", _drop_covariance, RawTargetModel),
+    ("no_space_weather_w1", _drop_space_weather, RawTargetModel),
     ("no_classifier", None, NoClassifierModel),
-    ("latest_risk", None, None),  # variant 7: LRP baseline, no fitting
+    ("latest_risk", None, None),  # LRP baseline, no fitting
 ]
 
 
@@ -128,6 +138,9 @@ def run_ablation(
     positions = pd.Index(np.asarray(ids_all))
 
     scores: dict[str, list[float]] = {name: [] for name, _, _ in VARIANTS}
+    settings: dict[str, dict[str, list]] = {
+        name: {"w": [], "mode": [], "threshold": []} for name, _, _ in VARIANTS
+    }
     for seed in SEEDS:
         train_ev, test_ev = event_split(events, test_size=TEST_SIZE, seed=seed)
         tr_idx = positions.get_indexer([e["event_id"] for e in train_ev])
@@ -145,14 +158,20 @@ def run_ablation(
         for name, drop, model_cls in VARIANTS:
             if model_cls is None:
                 pred = latest_risk_prediction(X_te)
+                settings[name]["w"].append(float("nan"))
+                settings[name]["mode"].append("n/a")
+                settings[name]["threshold"].append(float("nan"))
             else:
                 cols = _kept_columns(drop, X_tr.columns)
                 model = model_cls()
                 model.fit(X_tr.loc[:, cols], y_tr)
                 pred = model.predict(X_te.loc[:, cols])
+                settings[name]["w"].append(float(model.w_))
+                settings[name]["mode"].append(str(model.mode_))
+                settings[name]["threshold"].append(float(model.threshold_))
             score = challenge_score(y_te, pred)["score"]
             scores[name].append(float(score))
-            print(f"    {name:16s} {score:.6f}", flush=True)
+            print(f"    {name:20s} {score:.6f}", flush=True)
 
     rows = []
     for name, _, _ in VARIANTS:
@@ -162,6 +181,14 @@ def run_ablation(
         std = float(np.std(arr, ddof=1)) if np.isfinite(arr).all() else np.nan
         row: dict = {"variant": name, "score_mean": mean, "score_std": std}
         row.update({f"seed_{s}": float(v) for s, v in zip(SEEDS, arr)})
+        # the tuned settings, unique across seeds (e.g. "0.0" or "0.0,0.25")
+        row["w"] = ",".join(
+            f"{v:g}" for v in sorted({x for x in settings[name]["w"]
+                                     if np.isfinite(x)})
+        ) or "n/a"
+        row["mode"] = ",".join(sorted(set(settings[name]["mode"])))
+        thrs = {x for x in settings[name]["threshold"] if np.isfinite(x)}
+        row["threshold"] = ",".join(f"{v:g}" for v in sorted(thrs)) or "n/a"
         rows.append(row)
     results = pd.DataFrame(rows)
     results.to_csv(out / "ablation.csv", index=False)

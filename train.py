@@ -4,9 +4,13 @@ Usage:
     python train.py --synthetic
     python train.py --train "data/Collision Avoidance Challenge - Dataset/kelvins_competition_data/train_data.csv"
 
-Test set: an explicitly labelled ``--test`` file is used as-is; otherwise
-the train data is split with ``event_split`` (TEST_SIZE, stratified by
-event_id -- no leakage).
+Test set: an explicitly labelled ``--test`` file is used as-is (the
+official Kelvins test pair, test_data.csv + test_data_private.csv, is
+merged automatically and ``true_risk`` becomes ``risk``); otherwise the
+train data is split with ``event_split`` (TEST_SIZE, stratified by
+event_id -- no leakage). Test events overlapping the training file are
+rejected by CDM fingerprint, since ``event_id`` is only unique within
+one file.
 
 Outputs (under ``--out``, default ``outputs/``):
     results.csv, predictions.csv, cost_curve.csv, run_info.json,
@@ -35,8 +39,23 @@ from src.baselines import (  # noqa: E402
     latest_risk_prediction,
     mean_history_prediction,
 )
-from src.config import DATA_DIR, FLOOR, HIGH_RISK, OUTPUT_DIR, RANDOM_STATE, TEST_SIZE  # noqa: E402
-from src.data import build_events, event_split, load_cdms, make_synthetic_cdms  # noqa: E402
+from src.config import (  # noqa: E402
+    DATA_DIR,
+    FINAL_MAX_TCA,
+    FLOOR,
+    HIGH_RISK,
+    OUTPUT_DIR,
+    RANDOM_STATE,
+    TEST_SIZE,
+)
+from src.data import (  # noqa: E402
+    build_events,
+    event_fingerprint,
+    event_split,
+    load_cdms,
+    load_test_cdms,
+    make_synthetic_cdms,
+)
 from src.decision import cost_curve, expected_cost, recommend  # noqa: E402
 from src.features import build_feature_table  # noqa: E402
 from src.metrics import challenge_score, interval_coverage  # noqa: E402
@@ -116,8 +135,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     src.add_argument("--train", type=Path, help="path to a labelled CDM csv")
     src.add_argument("--synthetic", action="store_true", help="use synthetic data")
     p.add_argument("--test", type=Path, default=None,
-                   help="optional labelled test csv (falls back to event_split "
-                        "if it has no labels)")
+                   help="optional labelled test csv (the official test pair is "
+                        "merged automatically); without it the train data is "
+                        "split by event")
     p.add_argument("--out", type=Path, default=OUTPUT_DIR,
                    help="output directory (default: outputs)")
     p.add_argument("--seed", type=int, default=RANDOM_STATE,
@@ -164,10 +184,32 @@ def main(argv: list[str] | None = None) -> None:
     test_events: list[dict] | None = None
     split_mode = "event_split"
     if args.test is not None:
-        labelled = build_events(load_cdms(args.test), require_target=True)
-        if len(labelled) >= 2:
-            test_events = labelled
-            split_mode = f"labelled file: {args.test}"
+        labelled = build_events(load_test_cdms(args.test), require_target=True)
+        if not labelled:
+            raise SystemExit(
+                f"--test {args.test}: no labelled events (every event needs a "
+                f"CDM with time_to_tca < {FINAL_MAX_TCA:g} days). Drop --test "
+                "to use event_split on the training file instead."
+            )
+        train_prints = {event_fingerprint(e) for e in train_events}
+        overlapping = [
+            e["event_id"] for e in labelled if event_fingerprint(e) in train_prints
+        ]
+        if overlapping:
+            msg = (
+                f"--test {args.test}: {len(overlapping)} of {len(labelled)} "
+                "test event(s) also appear in the training file (matched by "
+                "CDM content, since event_id is file-local; the official "
+                "test pair shares a few such events with train). "
+                f"Example ids: {overlapping[:5]}"
+            )
+            if len(overlapping) == len(labelled):
+                raise SystemExit(
+                    msg + " Refusing: the test file contains only training events."
+                )
+            print(f"warning: {msg}")
+        test_events = labelled
+        split_mode = f"labelled file: {args.test}"
     if test_events is None:
         train_events, test_events = event_split(
             train_events, test_size=TEST_SIZE, seed=args.seed

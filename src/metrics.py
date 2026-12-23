@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from src.config import HIGH_RISK
+from src.config import CLIP_LOW, HIGH_RISK
 
 
 def _as_float_array(values) -> np.ndarray:
@@ -69,6 +69,9 @@ def challenge_score(r_true, r_pred) -> dict[str, float]:
         - ``recall_hr``: TP / (TP + FN); 0.0 when no true high-risk.
         - ``precision_hr``: TP / (TP + FP); 0.0 when nothing predicted.
         - ``n_true_hr``: number of truly high-risk events.
+
+    Predictions below -6 are replaced by -6.001 first, per the official
+    challenge rule (AGENTS.md section 5).
     """
     true = _as_float_array(r_true)
     pred = _as_float_array(r_pred)
@@ -77,6 +80,9 @@ def challenge_score(r_true, r_pred) -> dict[str, float]:
             f"r_true and r_pred must have the same length, "
             f"got {true.shape[0]} and {pred.shape[0]}"
         )
+    # official rule (AGENTS.md section 5): predictions below -6 become
+    # -6.001 before scoring -- idempotent for already-canonical inputs.
+    pred = np.where(pred < HIGH_RISK, CLIP_LOW, pred)
 
     true_hr = true >= HIGH_RISK
     pred_hr = pred >= HIGH_RISK

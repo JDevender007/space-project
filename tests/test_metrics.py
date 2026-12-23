@@ -123,6 +123,18 @@ def test_challenge_score_threshold_is_inclusive():
     assert out["score"] == 0.0
 
 
+def test_challenge_score_clips_predictions_below_minus_six():
+    # official rule (AGENTS.md section 5): a prediction below -6 is
+    # scored as -6.001, so -10.0 must not enter MSE_HR as -10.0
+    out = challenge_score([-5.0], [-10.0])
+    assert out["mse_hr"] == pytest.approx((-5.0 - CLIP_LOW) ** 2)
+    # the high-risk call is unchanged by the clip (both are below -6)
+    assert out["f2"] == 0.0
+    # already-canonical values are idempotent under the rule
+    again = challenge_score([-5.0], [CLIP_LOW])
+    assert again["mse_hr"] == pytest.approx(out["mse_hr"])
+
+
 def test_challenge_score_rejects_length_mismatch():
     with pytest.raises(ValueError):
         challenge_score([1.0, 2.0], [1.0])

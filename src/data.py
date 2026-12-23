@@ -80,6 +80,80 @@ def load_cdms(path: str | Path) -> pd.DataFrame:
     return df
 
 
+def load_test_cdms(path: str | Path) -> pd.DataFrame:
+    """Load a test CDM csv, merging the official answer key when present.
+
+    The Kelvins test set ships as two files: ``test_data.csv`` (input
+    CDMs, no labels) and ``test_data_private.csv`` (one final CDM per
+    event, with ``true_risk`` instead of ``risk``).  ``true_risk`` is
+    renamed to ``risk``, and when ``path`` is one of those two files the
+    sibling is merged in as well, so the pair forms a fully labelled test
+    set.  Note that ``event_id`` is only unique WITHIN one file (both the
+    train and test files start at 0), so ids from different files must
+    never be used to match events -- see ``event_fingerprint``.
+
+    Args:
+        path: a CDM csv; either labelled (``risk`` or ``true_risk``) or
+            one half of the official test pair.
+
+    Returns:
+        The merged DataFrame (exact duplicate rows dropped).
+
+    Raises:
+        FileNotFoundError: if ``path`` does not exist.
+        ValueError: if no risk column is available after the merge.
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"CDM file not found: {path}")
+
+    frames = [pd.read_csv(path)]
+    if path.name.startswith("test_data"):
+        for sibling in ("test_data.csv", "test_data_private.csv"):
+            other = path.with_name(sibling)
+            if other.resolve() != path.resolve() and other.exists():
+                frames.append(pd.read_csv(other))
+                logger.info("merged sibling %s", sibling)
+    df = pd.concat(frames, ignore_index=True).drop_duplicates()
+    if "true_risk" in df.columns:
+        if "risk" in df.columns:
+            # the answer-key rows carry true_risk where inputs have none
+            df["risk"] = df["risk"].fillna(df["true_risk"])
+            df = df.drop(columns="true_risk")
+        else:
+            df = df.rename(columns={"true_risk": "risk"})
+
+    missing = sorted(REQUIRED_COLUMNS - set(df.columns))
+    if missing:
+        raise ValueError(
+            f"{path} is missing required column(s): {missing} "
+            "(no 'risk' or 'true_risk' column found). "
+            f"Required: {sorted(REQUIRED_COLUMNS)}"
+        )
+    logger.info("loaded test CDMs from %s: %d rows", path.name, len(df))
+    return df
+
+
+def event_fingerprint(event: dict) -> tuple[int, tuple[float, ...]]:
+    """Identity of an event from its input CDMs, independent of event_id.
+
+    ``event_id`` is file-local, so detecting overlap between two files
+    (e.g. --train and --test) must compare CDM content: the number of
+    input CDMs and their sorted ``time_to_tca`` values (rounded to
+    1e-6 days, about 0.09 s).
+
+    Args:
+        event: event dict as returned by ``build_events``.
+
+    Returns:
+        ``(n_input_cdms, sorted_times_to_tca)``.
+    """
+    t = np.sort(
+        np.round(event["inputs"]["time_to_tca"].to_numpy(dtype=float), 6)
+    )
+    return (int(t.size), tuple(float(v) for v in t))
+
+
 def build_events(
     cdms: pd.DataFrame,
     input_min_tca: float = INPUT_MIN_TCA,
@@ -120,8 +194,10 @@ def build_events(
     n_no_inputs = 0
 
     for event_id, group in ordered.groupby("event_id", sort=True):
-        # last CDM = the row with the smallest time_to_tca
-        last = group.loc[group["time_to_tca"].idxmin()]
+        # last CDM = the row with the smallest time_to_tca; positional
+        # (argmin) because a concatenated frame can have duplicate index
+        # labels, where .loc[idxmin()] would return several rows
+        last = group.iloc[int(group["time_to_tca"].argmin())]
         has_target = bool(last["time_to_tca"] < final_max_tca)
 
         if not has_target:

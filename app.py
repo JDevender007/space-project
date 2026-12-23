@@ -39,8 +39,9 @@ st.set_page_config(
     layout="wide",
 )
 
-MODEL_PATH = OUTPUT_DIR / "model.joblib"
-COST_PATH = OUTPUT_DIR / "cost_curve.csv"
+# resolve against the project root: `streamlit run` may start anywhere
+MODEL_PATH = ROOT / OUTPUT_DIR / "model.joblib"
+COST_PATH = ROOT / OUTPUT_DIR / "cost_curve.csv"
 SIGMA_NOTE = (
     "TLEs carry no covariance; collision probability uses the assumed sigma above."
 )

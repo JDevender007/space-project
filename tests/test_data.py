@@ -10,8 +10,10 @@ from src.config import FINAL_MAX_TCA, HIGH_RISK, INPUT_MIN_TCA
 from src.data import (
     build_events,
     count_labels,
+    event_fingerprint,
     event_split,
     load_cdms,
+    load_test_cdms,
     make_synthetic_cdms,
 )
 
@@ -143,6 +145,23 @@ def test_load_cdms_missing_file_raises(tmp_path) -> None:
         load_cdms(tmp_path / "nope.csv")
 
 
+def test_build_events_survives_duplicate_index_labels() -> None:
+    """Concatenated frames can repeat index labels; the target must still
+    be the risk of the CDM with the smallest time_to_tca."""
+    cdms = pd.DataFrame(
+        {
+            "event_id": [0, 0, 0, 0],
+            "time_to_tca": [4.0, 2.5, 0.5, 3.0],
+            "risk": [-9.0, -8.0, -6.5, -8.5],
+        },
+        index=[0, 0, 0, 0],       # duplicated labels on purpose
+    )
+    events = build_events(cdms)
+    assert len(events) == 1
+    assert events[0]["target"] == pytest.approx(-6.5)
+    assert len(events[0]["inputs"]) == 3          # the final CDM is not an input
+
+
 def test_load_cdms_reads_real_train_file() -> None:
     """The real train file loads and contains all required columns."""
     from src import config
@@ -158,3 +177,65 @@ def test_load_cdms_reads_real_train_file() -> None:
     df = load_cdms(path)
     assert {"event_id", "time_to_tca", "risk"} <= set(df.columns)
     assert len(df) == 162_634
+
+
+# ---------------------------------------------------------------------------
+# load_test_cdms / event_fingerprint -- official test pair and overlap guard
+# ---------------------------------------------------------------------------
+
+
+def test_load_test_cdms_merges_official_pair(tmp_path) -> None:
+    """test_data.csv (inputs) + test_data_private.csv (true_risk key)."""
+    public = tmp_path / "test_data.csv"
+    private = tmp_path / "test_data_private.csv"
+    public.write_text(
+        "event_id,time_to_tca,risk\n0,4.0,-9.0\n0,3.0,-8.5\n", encoding="utf-8"
+    )
+    private.write_text(
+        "event_id,time_to_tca,true_risk\n0,0.2,-6.5\n", encoding="utf-8"
+    )
+    df = load_test_cdms(public)
+    assert len(df) == 3
+    assert "risk" in df.columns and "true_risk" not in df.columns
+    # the final CDM is present, so the event is now labelled
+    events = build_events(df)
+    assert len(events) == 1
+    assert events[0]["target"] == pytest.approx(-6.5)
+
+
+def test_load_test_cdms_private_file_alone_gets_inputs(tmp_path) -> None:
+    """Passing the private key alone merges the public inputs too."""
+    public = tmp_path / "test_data.csv"
+    private = tmp_path / "test_data_private.csv"
+    public.write_text(
+        "event_id,time_to_tca,risk\n0,4.0,-9.0\n", encoding="utf-8"
+    )
+    private.write_text(
+        "event_id,time_to_tca,true_risk\n0,0.2,-6.5\n", encoding="utf-8"
+    )
+    df = load_test_cdms(private)
+    assert len(df) == 2
+    assert set(df["time_to_tca"]) == {4.0, 0.2}
+
+
+def test_load_test_cdms_without_risk_column_raises(tmp_path) -> None:
+    bad = tmp_path / "other.csv"
+    bad.write_text("event_id,time_to_tca\n0,4.0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="risk"):
+        load_test_cdms(bad)
+
+
+def test_event_fingerprint_ignores_event_id_but_not_content() -> None:
+    """Same CDM content -> same fingerprint, whatever the event_id."""
+    cdms = make_synthetic_cdms(n_events=50, seed=0)
+    events = build_events(cdms)
+    a = events[0]
+    b = {
+        "event_id": "another-file-local-id",
+        "inputs": a["inputs"].copy(),
+        "target": a["target"],
+    }
+    assert event_fingerprint(a) == event_fingerprint(b)
+
+    different = events[1]
+    assert event_fingerprint(a) != event_fingerprint(different)

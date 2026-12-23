@@ -171,32 +171,34 @@ def test_single_cdm_event_jump_and_slope_are_zero():
 
 
 def test_target_cdm_never_contributes_a_feature():
-    """A CDM with time_to_tca < 2 must be invisible to every feature."""
-    sneaky = _event(
-        [
-            {"time_to_tca": 5.0, "risk": -30.0, "miss_distance": 100.0,
-             "c_object_type": "DEBRIS", "c_sigma_t": 10.0},
-            # the forbidden CDM: closer than the input window, extreme values
-            {"time_to_tca": 0.5, "risk": -59.9, "miss_distance": 1.0,
-             "c_object_type": "PAYLOAD", "c_sigma_t": 999.0},
-        ]
-    )
-    feats = event_features(sneaky)
-    # only the legitimate input CDM may be seen
-    assert feats["n_cdms"] == 1.0
-    assert feats["last_risk"] == pytest.approx(-30.0)
-    assert feats["last_miss_distance"] == pytest.approx(100.0)
-    assert feats["risk_mean"] == pytest.approx(-30.0)
-    assert feats["type_PAYLOAD"] == 0.0
-    assert feats["type_DEBRIS"] == 1.0
-    # the forbidden values appear nowhere in any copied/history feature
-    # (n_cdms is legitimately 1.0 here, so it is excluded from the scan)
+    """A CDM with time_to_tca < 2 must be invisible to every feature.
+
+    Strong form: the FULL feature dict of an event containing the
+    forbidden CDM must equal the dict of the same event without it
+    (n_cdms excepted -- it legitimately counts only the input CDMs).
+    A partial leak (e.g. the CDM entering risk_mean or risk_std without
+    being copied verbatim) fails this comparison.
+    """
+    inputs = [
+        {"time_to_tca": 5.0, "risk": -30.0, "miss_distance": 100.0,
+         "c_object_type": "DEBRIS", "c_sigma_t": 10.0},
+        {"time_to_tca": 3.0, "risk": -12.0, "miss_distance": 40.0,
+         "c_object_type": "DEBRIS", "c_sigma_t": 20.0},
+    ]
+    # the forbidden CDM: closer than the input window, extreme values
+    forbidden = {"time_to_tca": 0.5, "risk": -59.9, "miss_distance": 1.0,
+                 "c_object_type": "PAYLOAD", "c_sigma_t": 999.0}
+
+    clean = event_features(_event(inputs))
+    sneaky = event_features(_event(inputs + [forbidden]))
+
+    assert sneaky["n_cdms"] == 2.0          # only the input CDMs count
     for col in FEATURE_COLUMNS:
         if col == "n_cdms":
             continue
-        assert feats[col] != -59.9, col
-        assert feats[col] != 999.0, col
-    assert feats["last_miss_distance"] != 1.0  # forbidden miss_distance
+        a, b = clean[col], sneaky[col]
+        both_nan = a != a and b != b         # NaN-aware: NaN == NaN here
+        assert both_nan or a == b, f"{col}: {a!r} != {b!r}"
 
 
 def test_event_boundary_cdm_at_exactly_two_days_is_included():
