@@ -382,7 +382,9 @@ def results_bar(results: pd.DataFrame, lrp_score: float) -> Path:
     ax.set_xlim(0.0, span * 1.18)
     ax.set_xlabel("Challenge score on test set (lower is better)")
     ax.set_title("Model comparison against the LRP baseline")
-    ax.legend(fontsize=8, loc="lower right")
+    # upper right stays empty (the best bar ends far left); lower right
+    # would sit on top of the LRP bar
+    ax.legend(fontsize=8, loc="upper right")
     return _save(fig, "fig_results_bar.png")
 
 
@@ -482,19 +484,25 @@ def interval_examples(cases: Sequence[dict]) -> Path:
             label="forecast and 90% band",
         )
         target = case.get("target", np.nan)
+        title = str(case.get("title", ""))
         if target is not None and not np.isnan(target):
-            ax.axhline(
-                max(float(target), FLOOR),
-                color="black",
-                linestyle="--",
-                linewidth=0.9,
-                label="true final risk",
-            )
+            if float(target) >= FLOOR:
+                ax.axhline(
+                    float(target),
+                    color="black",
+                    linestyle="--",
+                    linewidth=0.9,
+                    label="true final risk",
+                )
+            else:
+                # true value lies below the display floor: a clamped line
+                # would claim a value the data does not have, so mark it
+                title += " (off scale)"
         ax.axhline(HIGH_RISK, color="black", linestyle=":", linewidth=0.8)
         ax.axvline(0.0, color="black", linestyle=":", linewidth=0.8)
         xmax = float(inputs["time_to_tca"].max())
         ax.set_xlim(xmax + 0.15 * xmax, -0.6)  # TCA on the right
-        ax.set_title(str(case.get("title", "")), fontsize=9)
+        ax.set_title(title, fontsize=9)
         if i % n_cols == 0:
             ax.set_ylabel("Risk, log10(collision probability)")
         if i >= (n_rows - 1) * n_cols:
