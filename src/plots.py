@@ -613,6 +613,69 @@ def cost_curve_plot(curve: pd.DataFrame) -> Path:
     return _save(fig, "fig_cost_curve.png")
 
 
+def ablation_plot(results: pd.DataFrame, lrp_mean: float) -> Path:
+    """Horizontal bars of mean ablation score with std error bars.
+
+    Args:
+        results: DataFrame with ``variant`` and ``score_mean`` /
+            ``score_std`` columns (rows with a non-finite mean cannot be
+            drawn and are annotated instead).
+        lrp_mean: mean LRP score across seeds, drawn as a dashed line.
+
+    Returns:
+        Path of the saved PNG.
+    """
+    finite = np.isfinite(results["score_mean"].to_numpy(dtype=float))
+    sub = results[finite].copy()
+    skipped = results.loc[~finite, "variant"].tolist()
+
+    fig, ax = plt.subplots(figsize=(7.5, 0.7 * len(results) + 2.4))
+    y = np.arange(len(sub))
+    std = np.nan_to_num(sub["score_std"].to_numpy(dtype=float), nan=0.0)
+    ax.barh(
+        y,
+        sub["score_mean"],
+        xerr=std,
+        color="0.6",
+        edgecolor="black",
+        linewidth=0.5,
+        error_kw={"linewidth": 0.8, "capsize": 3},
+    )
+    ax.set_yticks(y)
+    ax.set_yticklabels(sub["variant"])
+    ax.invert_yaxis()  # variant 1 on top
+    if np.isfinite(lrp_mean):
+        ax.axvline(
+            lrp_mean,
+            color="black",
+            linestyle="--",
+            linewidth=1.2,
+            label=f"LRP baseline ({lrp_mean:.3f})",
+        )
+    span = (
+        float(np.nanmax(sub["score_mean"].to_numpy(dtype=float) + std))
+        if len(sub)
+        else 1.0
+    )
+    for yi, v in zip(y, sub["score_mean"].to_numpy(dtype=float)):
+        ax.text(v + span * 0.012, yi, f"{v:.3f}", va="center", fontsize=8)
+    ax.set_xlim(0.0, span * 1.12)
+    ax.set_xlabel("Challenge score on test set (mean over seeds, lower is better)")
+    ax.set_title("Ablation study: contribution of each model component")
+    ax.legend(fontsize=8, loc="lower right")
+    if skipped:
+        ax.text(
+            0.99,
+            0.02,
+            "not drawn (non-finite): " + ", ".join(skipped),
+            transform=ax.transAxes,
+            ha="right",
+            fontsize=7,
+            color="0.3",
+        )
+    return _save(fig, "fig_ablation.png")
+
+
 def feature_importance_plot(
     names: Sequence[str],
     importances: np.ndarray,
